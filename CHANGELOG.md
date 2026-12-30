@@ -104,7 +104,9 @@ before 0.6.0 are described on the
   exists, it also runs at the start). Every zone of the old integration is imported:
   same title, inputs, options, entity ids, device and learnt data (main store, hourly
   archive, 0.5 backup); the old entries and their store files are removed. An interrupted import resumes at the next
-  start. Services are now `roomcast.*`. See [docs/UPGRADE.md](docs/UPGRADE.md).
+  start. The message at the end of the import names every imported zone (with several
+  zones it named only the first). Services are now `roomcast.*`. See
+  [docs/UPGRADE.md](docs/UPGRADE.md).
 - The model description moved from the README to [docs/MODEL.md](docs/MODEL.md); the
   README has a table of supported setups and a FAQ.
 

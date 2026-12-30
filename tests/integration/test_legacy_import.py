@@ -234,6 +234,43 @@ async def test_the_import_starts_from_the_config_flow_without_async_setup(
     assert hass.states.get(PREHEAT) is not None
 
 
+async def test_the_config_flow_import_lists_every_zone(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The first new entry loads Roomcast, whose async_setup starts the import flows of
+    the other zones: the abort message still names every zone, and all are imported."""
+    freezer.move_to(NOW)
+    zones = {"Zone A": "climate.zone_a", "Zone B": "climate.zone_b", "Zone C": "climate.zone_c"}
+    for index, (title, climate) in enumerate(zones.items()):
+        hass.states.async_set(climate, "heat", {"current_temperature": 19.0, "temperature": 21})
+        MockConfigEntry(
+            domain=LEGACY_DOMAIN,
+            entry_id=f"{index:032x}",
+            version=1,
+            minor_version=1,
+            title=title,
+            unique_id=climate,
+            data={CONF_ZONE_NAME: title, CONF_CLIMATE: climate, CONF_OUTDOOR_SENSOR: OUTDOOR},
+            options={CONF_TARGET_MODE: "fixed", CONF_TARGET_TEMPERATURE: 20.5},
+        ).add_to_hass(hass)
+    assert DOMAIN not in hass.config.components
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["step_id"] == "legacy"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "import_legacy"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "legacy_imported"
+    assert result["description_placeholders"] == {"zones": ", ".join(zones)}
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.config_entries.async_entries(LEGACY_DOMAIN) == []
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert sorted((e.title, e.unique_id) for e in entries) == sorted(zones.items())
+    assert not [e for e in entries if CONF_LEGACY_ENTRY_ID in e.data]
+
+
 async def test_the_menu_offers_a_new_zone_instead(
     hass: HomeAssistant, hass_storage: dict[str, Any]
 ) -> None:

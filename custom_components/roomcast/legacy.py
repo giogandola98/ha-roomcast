@@ -21,26 +21,27 @@ Every step is idempotent: an interrupted import resumes at the next start.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from typing import Any
 
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import CONF_CLIMATE, CONF_ROOM_SENSOR, DOMAIN
 from .storage import _Reader
 
 _LOGGER = logging.getLogger(__name__)
 
 LEGACY_DOMAIN = "room_thermal_model"
 CONF_LEGACY_ENTRY_ID = "legacy_entry_id"
+_IMPORT_TASKS = f"{DOMAIN}_legacy_import_tasks"
 _STORE_SUFFIXES = ("", ".archive", ".v1_backup")
 _MOVE_DEVICE = (
     "new_config_entry_id" in inspect.signature(dr.DeviceRegistry.async_update_device).parameters
@@ -55,30 +56,41 @@ def legacy_entries(hass: HomeAssistant) -> list[ConfigEntry]:
 async def async_import_legacy(hass: HomeAssistant) -> list[str]:
     """Import every zone of the former domain now (one import flow each, awaited); the
     titles of those that have a Roomcast zone afterwards. One failing does not stop the
-    others."""
-    done: list[str] = []
-    for old in legacy_entries(hass):
+    others.
+
+    The first new entry loads Roomcast, and its ``async_setup`` starts the import flows of
+    the other zones (:func:`async_start_legacy_import`): the flows here then abort
+    (already in progress or configured). So the result does not come from the flows'
+    outcomes: once every import flow has finished, a zone counts when a Roomcast entry has
+    its unique id."""
+    olds = list(legacy_entries(hass))
+    for old in olds:
         try:
-            result = await hass.config_entries.flow.async_init(
+            await hass.config_entries.flow.async_init(
                 DOMAIN,
                 context={"source": SOURCE_IMPORT},
                 data={CONF_LEGACY_ENTRY_ID: old.entry_id},
             )
         except Exception:
             _LOGGER.exception("Could not import %s from %s", old.title, LEGACY_DOMAIN)
-            continue
-        # already_configured: another import flow (async_setup) created it first
-        if result.get("type") is FlowResultType.CREATE_ENTRY or (
-            result.get("reason") == "already_configured"
-        ):
-            done.append(old.title)
-    return done
+    tasks: set[asyncio.Task[Any]] = hass.data.get(_IMPORT_TASKS, set())
+    if pending := [task for task in tasks if not task.done()]:
+        await asyncio.wait(pending)
+    imported = {entry.unique_id for entry in hass.config_entries.async_entries(DOMAIN)}
+    return [old.title for old in olds if _import_unique_id(old) in imported]
+
+
+def _import_unique_id(old: ConfigEntry) -> str | None:
+    """The unique id the import flow gives the new entry (see ``async_step_import``)."""
+    return old.unique_id or old.data.get(CONF_CLIMATE) or old.data.get(CONF_ROOM_SENSOR)
 
 
 def async_start_legacy_import(hass: HomeAssistant) -> None:
-    """Start one import flow per zone of the former domain."""
+    """Start one import flow per zone of the former domain (tracked, so that
+    :func:`async_import_legacy` can wait for them)."""
+    tasks: set[asyncio.Task[Any]] = hass.data.setdefault(_IMPORT_TASKS, set())
     for old in legacy_entries(hass):
-        hass.async_create_task(
+        task = hass.async_create_task(
             hass.config_entries.flow.async_init(
                 DOMAIN,
                 context={"source": SOURCE_IMPORT},
@@ -86,6 +98,8 @@ def async_start_legacy_import(hass: HomeAssistant) -> None:
             ),
             f"{DOMAIN}_legacy_import",
         )
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 def legacy_entry(hass: HomeAssistant, entry_id: str) -> ConfigEntry | None:
